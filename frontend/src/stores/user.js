@@ -134,6 +134,50 @@ export const useUserStore = defineStore('user', () => {
     return response.data
   }
 
+  async function requestLevelUp() {
+    const response = await api.post('/users/level-up-request')
+    return response.data
+  }
+
+  async function getMyLevelUpRequests() {
+    const response = await api.get('/users/my-requests')
+    return response.data
+  }
+
+  async function adminGetAllUsers() {
+    const response = await api.get('/admin/users')
+    return response.data
+  }
+
+  async function adminGetUserMemos(userId) {
+    const response = await api.get(`/admin/users/${userId}/memos`)
+    return response.data
+  }
+
+  async function adminGetLevelUpRequests(status = null) {
+    const params = status ? { status } : {}
+    const response = await api.get('/admin/level-up-requests', { params })
+    return response.data
+  }
+
+  async function adminApproveLevelUp(requestId) {
+    const response = await api.post(`/admin/level-up-requests/${requestId}/approve`)
+    return response.data
+  }
+
+  async function adminRejectLevelUp(requestId, reason = '', expDeducted = 0) {
+    const response = await api.post(`/admin/level-up-requests/${requestId}/reject`, {
+      reason,
+      exp_deducted: expDeducted
+    })
+    return response.data
+  }
+
+  function updateUserInStore(userData) {
+    user.value = userData
+    localStorage.setItem('user', JSON.stringify(userData))
+  }
+
   return {
     user,
     token,
@@ -157,6 +201,14 @@ export const useUserStore = defineStore('user', () => {
     getTasks,
     createTask,
     acceptTask,
-    getCurrentUser
+    getCurrentUser,
+    requestLevelUp,
+    getMyLevelUpRequests,
+    adminGetAllUsers,
+    adminGetUserMemos,
+    adminGetLevelUpRequests,
+    adminApproveLevelUp,
+    adminRejectLevelUp,
+    updateUserInStore
   }
 })
