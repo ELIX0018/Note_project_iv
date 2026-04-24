@@ -13,8 +13,26 @@
           <el-icon class="user-icon"><User /></el-icon>
           <span class="username">{{ userStore.user?.username }}</span>
           <el-tag type="info" size="small">ID: {{ userStore.user?.id }}</el-tag>
-          <el-tag :type="getLevelTagType(userStore.user?.level)" size="small">
-            等级: {{ userStore.user?.level || 1 }}
+          <el-tag
+            :type="getLevelTagType(userStore.user?.level)"
+            size="small"
+            class="level-tag"
+            @click="openLevelProgressDialog"
+          >
+            <el-icon class="level-icon"><Trophy /></el-icon>
+            Lv.{{ userStore.user?.level || 1 }}
+            <span class="exp-text">({{ userStore.user?.experience || 0 }}/{{ userStore.user?.level_up_exp || 0 }})</span>
+            <el-icon v-if="userStore.user?.can_level_up" class="can-upgrade-icon"><ArrowUp /></el-icon>
+          </el-tag>
+          <el-tag
+            v-if="userStore.user?.is_admin"
+            type="warning"
+            size="small"
+            class="admin-tag"
+            @click="goToAdmin"
+          >
+            <el-icon><Setting /></el-icon>
+            站点管理
           </el-tag>
         </div>
         <el-button type="danger" plain @click="handleLogout">退出登录</el-button>
@@ -388,6 +406,23 @@ const goToMemo = () => {
   router.push('/memo')
 }
 
+const goToAdmin = () => {
+  router.push('/admin')
+}
+
+const openLevelProgressDialog = () => {
+  router.push('/memo')
+}
+
+const refreshCurrentUser = async () => {
+  try {
+    const userData = await userStore.getCurrentUser()
+    userStore.updateUserInStore(userData)
+  } catch (error) {
+    console.error('刷新用户信息失败:', error)
+  }
+}
+
 const handleLogout = () => {
   ElMessageBox.confirm('确定要退出登录吗？', '提示', {
     confirmButtonText: '确定',
@@ -402,6 +437,7 @@ const handleLogout = () => {
 
 onMounted(() => {
   loadTasks()
+  refreshCurrentUser()
 })
 </script>
 
@@ -562,5 +598,52 @@ onMounted(() => {
   font-size: 12px;
   color: #909399;
   margin-top: 6px;
+}
+
+.level-tag {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  transition: all 0.2s ease;
+}
+
+.level-tag:hover {
+  transform: scale(1.05);
+}
+
+.level-icon {
+  font-size: 12px;
+}
+
+.exp-text {
+  font-size: 10px;
+  opacity: 0.9;
+}
+
+.can-upgrade-icon {
+  color: #67c23a;
+  animation: bounce 1s infinite;
+}
+
+@keyframes bounce {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+.admin-tag {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  transition: all 0.2s ease;
+}
+
+.admin-tag:hover {
+  transform: scale(1.05);
 }
 </style>
