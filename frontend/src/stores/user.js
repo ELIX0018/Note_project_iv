@@ -22,15 +22,29 @@ api.interceptors.request.use(
   }
 )
 
+function normalizeUserData(userData) {
+  if (!userData) return null
+  return {
+    id: userData.id || null,
+    username: userData.username || '',
+    level: userData.level !== undefined ? userData.level : 1,
+    experience: userData.experience !== undefined ? userData.experience : 0,
+    level_up_exp: userData.level_up_exp !== undefined ? userData.level_up_exp : 2,
+    can_level_up: userData.can_level_up !== undefined ? userData.can_level_up : false,
+    is_admin: userData.is_admin !== undefined ? userData.is_admin : false,
+    created_at: userData.created_at || null
+  }
+}
+
 export const useUserStore = defineStore('user', () => {
-  const user = ref(JSON.parse(localStorage.getItem('user') || 'null'))
+  const user = ref(normalizeUserData(JSON.parse(localStorage.getItem('user') || 'null')))
   const token = ref(localStorage.getItem('token') || '')
 
   const isLoggedIn = computed(() => !!token.value && !!user.value)
 
   async function login(username, password) {
     const response = await api.post('/login', { username, password })
-    user.value = response.data.user
+    user.value = normalizeUserData(response.data.user)
     token.value = response.data.access_token
     localStorage.setItem('token', token.value)
     localStorage.setItem('user', JSON.stringify(user.value))
@@ -174,8 +188,8 @@ export const useUserStore = defineStore('user', () => {
   }
 
   function updateUserInStore(userData) {
-    user.value = userData
-    localStorage.setItem('user', JSON.stringify(userData))
+    user.value = normalizeUserData(userData)
+    localStorage.setItem('user', JSON.stringify(user.value))
   }
 
   return {

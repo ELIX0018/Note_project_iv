@@ -35,19 +35,22 @@ class User(db.Model):
         return check_password_hash(self.password_hash, password)
     
     def get_level_up_exp(self):
+        level = self.level if self.level is not None else 1
         level_requirements = {1: 2, 2: 5, 3: 10, 4: 20, 5: 50}
-        return level_requirements.get(self.level, 50)
+        return level_requirements.get(level, 50)
     
     def can_level_up(self):
+        level = self.level if self.level is not None else 1
         return self.experience >= self.get_level_up_exp()
     
     def to_dict(self):
+        level = self.level if self.level is not None else 1
         return {
             'id': self.id,
             'username': self.username,
-            'level': self.level,
-            'experience': self.experience,
-            'is_admin': self.is_admin,
+            'level': level,
+            'experience': self.experience or 0,
+            'is_admin': self.is_admin or False,
             'level_up_exp': self.get_level_up_exp(),
             'can_level_up': self.can_level_up(),
             'created_at': self.created_at.isoformat()
@@ -161,8 +164,11 @@ class Task(db.Model):
         can_accept = False
         if current_user_id and not self.is_accepted and not is_publisher:
             current_user = User.query.get(current_user_id)
-            if current_user and current_user.level >= self.required_level:
-                can_accept = True
+            if current_user:
+                user_level = current_user.level if current_user.level is not None else 1
+                required_level = self.required_level if self.required_level is not None else 1
+                if user_level >= required_level:
+                    can_accept = True
         
         return {
             'id': self.id,
