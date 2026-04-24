@@ -244,6 +244,112 @@
         <el-button type="primary" @click="handlePublishTask" :loading="publishing">发布</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="levelProgressVisible"
+      title="等级进度"
+      width="500px"
+      @close="resetLevelProgress"
+    >
+      <div class="level-progress-container">
+        <div class="current-level-section">
+          <div class="level-display">
+            <el-avatar :size="80" class="level-avatar" :type="getLevelTagType(userStore.user?.level)">
+              <span class="level-number">Lv.{{ userStore.user?.level || 1 }}</span>
+            </el-avatar>
+          </div>
+          <div class="level-info">
+            <h3>{{ getLevelTitle(userStore.user?.level) }}</h3>
+            <p class="exp-info">
+              经验值: <strong>{{ userStore.user?.experience || 0 }}</strong> / {{ userStore.user?.level_up_exp || 0 }}
+            </p>
+            <el-progress
+              :percentage="getExpPercentage()"
+              :status="userStore.user?.can_level_up ? 'success' : ''"
+              :stroke-width="12"
+            ></el-progress>
+          </div>
+        </div>
+
+        <div class="level-up-section" v-if="userStore.user?.can_level_up">
+          <el-alert
+            title="恭喜！您已达到升级条件"
+            type="success"
+            show-icon
+            :closable="false"
+          >
+            <template #default>
+              您可以申请升级到 Lv.{{ (userStore.user?.level || 1) + 1 }}
+            </template>
+            <template #action>
+              <el-button
+                type="primary"
+                size="small"
+                @click="handleRequestLevelUp"
+                :loading="requestingLevelUp"
+                :disabled="hasPendingRequest"
+              >
+                <el-icon><ArrowUp /></el-icon>
+                申请升级
+              </el-button>
+            </template>
+          </el-alert>
+          <el-alert
+            v-if="hasPendingRequest"
+            title="您已有一个待处理的升级申请"
+            type="warning"
+            show-icon
+            :closable="false"
+          />
+        </div>
+
+        <div class="level-requirements">
+          <h4>升级所需经验值</h4>
+          <div class="req-list">
+            <div class="req-item" v-for="level in 5" :key="level">
+              <span class="req-level" :class="{ 'is-current': userStore.user?.level === level }">
+                Lv.{{ level }}
+              </span>
+              <span class="req-arrow">→</span>
+              <span class="req-level">
+                Lv.{{ level + 1 }}
+              </span>
+              <span class="req-exp">
+                ({{ getLevelRequirement(level) }} 经验)
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="history-section">
+          <h4>申请历史</h4>
+          <div class="history-list" v-loading="loadingHistory">
+            <el-empty v-if="levelUpRequests.length === 0 && !loadingHistory" description="暂无申请记录"></el-empty>
+            <div
+              v-for="req in levelUpRequests"
+              :key="req.id"
+              class="history-item"
+              :class="`status-${req.status}`"
+            >
+              <div class="history-header">
+                <el-tag :type="getRequestTagType(req.status)" size="small">
+                  {{ getRequestStatusLabel(req.status) }}
+                </el-tag>
+                <span class="history-time">{{ formatDate(req.created_at) }}</span>
+              </div>
+              <div class="history-body">
+                <span>Lv.{{ req.current_level }} → Lv.{{ req.requested_level }}</span>
+                <span class="history-exp">申请时经验: {{ req.experience_at_request }}</span>
+              </div>
+              <div v-if="req.status === 'rejected'" class="history-reject">
+                <p v-if="req.reject_reason"><strong>拒绝原因:</strong> {{ req.reject_reason }}</p>
+                <p v-if="req.exp_deducted > 0"><strong>扣除经验:</strong> {{ req.exp_deducted }}</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -294,6 +400,65 @@ const taskRules = {
 const unacceptedCount = computed(() => {
   return tasks.value.filter(task => !task.is_accepted).length
 })
+
+const levelProgressVisible = ref(false)
+const requestingLevelUp = ref(false)
+const loadingHistory = ref(false)
+const levelUpRequests = ref([])
+
+const hasPendingRequest = computed(() => {
+  return levelUpRequests.value.some(req => req.status === 'pending')
+})
+
+const getLevelTitle = (level) => {
+  const titles = {
+    1: '新手',
+    2: '初级',
+    3: '中级',
+    4: '高级',
+    5: '专家',
+    6: '大师'
+  }
+  const lvl = level || 1
+  return titles[lvl] || '新手'
+}
+
+const getLevelRequirement = (level) => {
+  const requirements = {
+    1: 2,
+    2: 5,
+    3: 10,
+    4: 20,
+    5: 50
+  }
+  return requirements[level] || 50
+}
+
+const getExpPercentage = () => {
+  const user = userStore.user
+  if (!user) return 0
+  const current = user.experience || 0
+  const required = user.level_up_exp || 1
+  return Math.min(100, Math.round((current / required) * 100))
+}
+
+const getRequestStatusLabel = (status) => {
+  const labels = {
+    pending: '待处理',
+    approved: '已通过',
+    rejected: '已拒绝'
+  }
+  return labels[status] || status
+}
+
+const getRequestTagType = (status) => {
+  const types = {
+    pending: 'warning',
+    approved: 'success',
+    rejected: 'danger'
+  }
+  return types[status] || 'info'
+}
 
 const getUrgencyType = (urgency) => {
   const types = {
@@ -410,8 +575,51 @@ const goToAdmin = () => {
   router.push('/admin')
 }
 
-const openLevelProgressDialog = () => {
-  router.push('/memo')
+const openLevelProgressDialog = async () => {
+  levelProgressVisible.value = true
+  await refreshCurrentUser()
+  await loadLevelUpRequests()
+}
+
+const resetLevelProgress = () => {
+}
+
+const loadLevelUpRequests = async () => {
+  loadingHistory.value = true
+  try {
+    const result = await userStore.getMyLevelUpRequests()
+    levelUpRequests.value = result.requests
+  } catch (error) {
+    console.error('加载升级申请历史失败:', error)
+  } finally {
+    loadingHistory.value = false
+  }
+}
+
+const handleRequestLevelUp = async () => {
+  try {
+    await ElMessageBox.confirm(
+      `确定要申请升级到 Lv.${(userStore.user?.level || 1) + 1} 吗？\n申请提交后需要管理员审核。`,
+      '确认申请升级',
+      {
+        confirmButtonText: '确定',
+        cancelButtonText: '取消',
+        type: 'info'
+      }
+    )
+
+    requestingLevelUp.value = true
+    await userStore.requestLevelUp()
+    ElMessage.success('升级申请已提交，请等待管理员审核')
+    await refreshCurrentUser()
+    await loadLevelUpRequests()
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(error.response?.data?.message || '申请失败')
+    }
+  } finally {
+    requestingLevelUp.value = false
+  }
 }
 
 const refreshCurrentUser = async () => {
@@ -645,5 +853,181 @@ onMounted(() => {
 
 .admin-tag:hover {
   transform: scale(1.05);
+}
+
+.level-progress-container {
+  padding: 10px 0;
+}
+
+.current-level-section {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin-bottom: 20px;
+  padding: 20px;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  border-radius: 12px;
+}
+
+.level-display {
+  flex-shrink: 0;
+}
+
+.level-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.2);
+  border: 2px solid rgba(255, 255, 255, 0.5);
+}
+
+.level-number {
+  font-size: 24px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.level-info {
+  flex: 1;
+  color: #fff;
+}
+
+.level-info h3 {
+  margin: 0 0 8px 0;
+  font-size: 20px;
+  color: #fff;
+}
+
+.exp-info {
+  margin: 0 0 12px 0;
+  font-size: 14px;
+}
+
+.exp-info strong {
+  font-size: 18px;
+}
+
+.level-up-section {
+  margin-bottom: 20px;
+}
+
+.level-requirements {
+  margin-bottom: 20px;
+  padding: 15px;
+  background: #f5f7fa;
+  border-radius: 8px;
+}
+
+.level-requirements h4 {
+  margin: 0 0 12px 0;
+  font-size: 14px;
+  color: #303133;
+}
+
+.req-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.req-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.req-level {
+  font-weight: 600;
+  color: #606266;
+}
+
+.req-level.is-current {
+  color: #409eff;
+}
+
+.req-arrow {
+  color: #909399;
+}
+
+.req-exp {
+  color: #909399;
+}
+
+.history-section {
+  border-top: 1px solid #ebeef5;
+  padding-top: 15px;
+}
+
+.history-section h4 {
+  margin: 0 0 12px 0;
+  font-size: 14px;
+  color: #303133;
+}
+
+.history-list {
+  max-height: 250px;
+  overflow-y: auto;
+}
+
+.history-item {
+  padding: 12px;
+  background: #fafafa;
+  border-radius: 8px;
+  margin-bottom: 10px;
+  border-left: 3px solid #dcdfe6;
+}
+
+.history-item.status-pending {
+  border-left-color: #e6a23c;
+  background: #fdf6ec;
+}
+
+.history-item.status-approved {
+  border-left-color: #67c23a;
+  background: #f0f9eb;
+}
+
+.history-item.status-rejected {
+  border-left-color: #f56c6c;
+  background: #fef0f0;
+}
+
+.history-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.history-time {
+  font-size: 12px;
+  color: #909399;
+}
+
+.history-body {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  color: #606266;
+}
+
+.history-exp {
+  color: #909399;
+  font-size: 12px;
+}
+
+.history-reject {
+  margin-top: 8px;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.05);
+  border-radius: 4px;
+  font-size: 12px;
+  color: #606266;
+}
+
+.history-reject p {
+  margin: 4px 0;
 }
 </style>
