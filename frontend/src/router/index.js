@@ -33,6 +33,12 @@ const routes = [
     name: 'TaskSquare',
     component: () => import('@/views/TaskSquare.vue'),
     meta: { requiresAuth: true }
+  },
+  {
+    path: '/admin',
+    name: 'AdminPanel',
+    component: () => import('@/views/AdminPanel.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true }
   }
 ]
 
@@ -44,9 +50,13 @@ const router = createRouter({
 router.beforeEach((to, from, next) => {
   const userStore = useUserStore()
   const token = localStorage.getItem('token')
+  const userStr = localStorage.getItem('user')
+  const user = userStr ? JSON.parse(userStr) : null
   
   if (to.meta.requiresAuth && !token) {
     next('/login')
+  } else if (to.meta.requiresAdmin && (!user || !user.is_admin)) {
+    next('/memo')
   } else if ((to.path === '/login' || to.path === '/register') && token) {
     next('/memo')
   } else {

@@ -24,6 +24,8 @@ class User(db.Model):
     username = db.Column(db.String(80), unique=True, nullable=False)
     password_hash = db.Column(db.String(256), nullable=False)
     level = db.Column(db.Integer, default=1)
+    experience = db.Column(db.Integer, default=0)
+    is_admin = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     
     def set_password(self, password):
@@ -32,11 +34,25 @@ class User(db.Model):
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
     
+    def get_level_up_exp(self):
+        level = self.level if self.level is not None else 1
+        level_requirements = {1: 2, 2: 5, 3: 10, 4: 20, 5: 50}
+        return level_requirements.get(level, 50)
+    
+    def can_level_up(self):
+        level = self.level if self.level is not None else 1
+        return self.experience >= self.get_level_up_exp()
+    
     def to_dict(self):
+        level = self.level if self.level is not None else 1
         return {
             'id': self.id,
             'username': self.username,
-            'level': self.level,
+            'level': level,
+            'experience': self.experience or 0,
+            'is_admin': self.is_admin or False,
+            'level_up_exp': self.get_level_up_exp(),
+            'can_level_up': self.can_level_up(),
             'created_at': self.created_at.isoformat()
         }
 
@@ -148,8 +164,11 @@ class Task(db.Model):
         can_accept = False
         if current_user_id and not self.is_accepted and not is_publisher:
             current_user = User.query.get(current_user_id)
-            if current_user and current_user.level >= self.required_level:
-                can_accept = True
+            if current_user:
+                user_level = current_user.level if current_user.level is not None else 1
+                required_level = self.required_level if self.required_level is not None else 1
+                if user_level >= required_level:
+                    can_accept = True
         
         return {
             'id': self.id,
@@ -172,6 +191,42 @@ class Task(db.Model):
             'is_long_unclaimed': False
         }
 
+class LevelUpRequest(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.String(36), db.ForeignKey('user.id'), nullable=False)
+    current_level = db.Column(db.Integer, nullable=False)
+    requested_level = db.Column(db.Integer, nullable=False)
+    experience_at_request = db.Column(db.Integer, nullable=False)
+    status = db.Column(db.String(20), default='pending')
+    admin_id = db.Column(db.String(36), db.ForeignKey('user.id'), nullable=True)
+    reject_reason = db.Column(db.Text, nullable=True)
+    exp_deducted = db.Column(db.Integer, default=0)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    processed_at = db.Column(db.DateTime, nullable=True)
+    
+    user = db.relationship('User', foreign_keys=[user_id], backref='level_up_requests')
+    admin = db.relationship('User', foreign_keys=[admin_id], backref='processed_requests')
+    
+    def to_dict(self):
+        user = User.query.get(self.user_id)
+        admin = User.query.get(self.admin_id) if self.admin_id else None
+        
+        return {
+            'id': self.id,
+            'user_id': self.user_id,
+            'user_name': user.username if user else None,
+            'current_level': self.current_level,
+            'requested_level': self.requested_level,
+            'experience_at_request': self.experience_at_request,
+            'status': self.status,
+            'admin_id': self.admin_id,
+            'admin_name': admin.username if admin else None,
+            'reject_reason': self.reject_reason,
+            'exp_deducted': self.exp_deducted,
+            'created_at': self.created_at.isoformat(),
+            'processed_at': self.processed_at.isoformat() if self.processed_at else None
+        }
+
 with app.app_context():
     db.create_all()
     
@@ -182,6 +237,29 @@ with app.app_context():
             conn.execute(db.text('ALTER TABLE user ADD COLUMN level INTEGER DEFAULT 1'))
             conn.commit()
         print('已添加 user.level 列')
+    
+    if 'experience' not in columns:
+        with db.engine.connect() as conn:
+            conn.execute(db.text('ALTER TABLE user ADD COLUMN experience INTEGER DEFAULT 0'))
+            conn.commit()
+        print('已添加 user.experience 列')
+    
+    if 'is_admin' not in columns:
+        with db.engine.connect() as conn:
+            conn.execute(db.text('ALTER TABLE user ADD COLUMN is_admin BOOLEAN DEFAULT FALSE'))
+            conn.commit()
+        print('已添加 user.is_admin 列')
+    
+    admin_user = User.query.filter_by(username='admin').first()
+    if not admin_user:
+        admin_user = User(username='admin')
+        admin_user.set_password('admin123')
+        admin_user.is_admin = True
+        admin_user.level = 5
+        admin_user.experience = 100
+        db.session.add(admin_user)
+        db.session.commit()
+        print('已创建管理员账户: admin / admin123')
 
 @app.route('/api/register', methods=['POST'])
 def register():
@@ -729,13 +807,19 @@ def accept_task(task_id):
     task.accepter_id = current_user_id
     task.accepted_at = datetime.utcnow()
     
+    current_user = User.query.get(current_user_id)
+    exp_gained = task.required_level
+    current_user.experience += exp_gained
+    
     db.session.add(memo)
     db.session.commit()
     
     return jsonify({
-        'message': '任务已领取并添加到您的备忘录',
+        'message': f'任务已领取并添加到您的备忘录，获得 {exp_gained} 经验值',
         'task': task.to_dict(current_user_id),
-        'memo': memo.to_dict()
+        'memo': memo.to_dict(),
+        'experience_gained': exp_gained,
+        'user': current_user.to_dict()
     }), 200
 
 @app.route('/api/users/current', methods=['GET'])
@@ -748,6 +832,239 @@ def get_current_user():
         return jsonify({'message': '用户不存在'}), 404
     
     return jsonify(user.to_dict()), 200
+
+@app.route('/api/users/level-up-request', methods=['POST'])
+@jwt_required()
+def request_level_up():
+    current_user_id = get_jwt_identity()
+    user = User.query.get(current_user_id)
+    
+    if not user:
+        return jsonify({'message': '用户不存在'}), 404
+    
+    existing_request = LevelUpRequest.query.filter_by(
+        user_id=current_user_id,
+        status='pending'
+    ).first()
+    
+    if existing_request:
+        return jsonify({'message': '您已有一个待处理的升级申请'}), 400
+    
+    if not user.can_level_up():
+        return jsonify({
+            'message': '经验值不足，无法申请升级',
+            'current_exp': user.experience,
+            'required_exp': user.get_level_up_exp()
+        }), 400
+    
+    level_up_request = LevelUpRequest(
+        user_id=current_user_id,
+        current_level=user.level,
+        requested_level=user.level + 1,
+        experience_at_request=user.experience,
+        status='pending'
+    )
+    
+    db.session.add(level_up_request)
+    db.session.commit()
+    
+    return jsonify({
+        'message': '升级申请已提交，请等待管理员审核',
+        'request': level_up_request.to_dict()
+    }), 201
+
+@app.route('/api/users/my-requests', methods=['GET'])
+@jwt_required()
+def get_my_level_up_requests():
+    current_user_id = get_jwt_identity()
+    
+    requests = LevelUpRequest.query.filter_by(
+        user_id=current_user_id
+    ).order_by(LevelUpRequest.created_at.desc()).all()
+    
+    return jsonify({
+        'requests': [req.to_dict() for req in requests]
+    }), 200
+
+@app.route('/api/admin/users', methods=['GET'])
+@jwt_required()
+def admin_get_all_users():
+    current_user_id = get_jwt_identity()
+    current_user = User.query.get(current_user_id)
+    
+    if not current_user or not current_user.is_admin:
+        return jsonify({'message': '权限不足，需要管理员权限'}), 403
+    
+    users = User.query.order_by(User.created_at.desc()).all()
+    
+    return jsonify({
+        'users': [user.to_dict() for user in users],
+        'total': len(users)
+    }), 200
+
+@app.route('/api/admin/users/<user_id>/memos', methods=['GET'])
+@jwt_required()
+def admin_get_user_memos(user_id):
+    current_user_id = get_jwt_identity()
+    current_user = User.query.get(current_user_id)
+    
+    if not current_user or not current_user.is_admin:
+        return jsonify({'message': '权限不足，需要管理员权限'}), 403
+    
+    target_user = User.query.filter_by(id=user_id).first()
+    if not target_user:
+        return jsonify({'message': '用户不存在'}), 404
+    
+    memos = Memo.query.filter_by(user_id=user_id).all()
+    
+    def sort_key(memo):
+        now = datetime.utcnow()
+        time_diff = abs((memo.start_time - now).total_seconds())
+        
+        urgency_order = {
+            '紧急': 0,
+            '高': 1,
+            '普通': 2,
+            '低': 3
+        }
+        
+        return (
+            time_diff < 3600,
+            -urgency_order.get(memo.urgency, 2),
+            memo.created_at
+        )
+    
+    sorted_memos = sorted(memos, key=sort_key, reverse=True)
+    
+    return jsonify({
+        'user': target_user.to_dict(),
+        'memos': [memo.to_dict() for memo in sorted_memos]
+    }), 200
+
+@app.route('/api/admin/level-up-requests', methods=['GET'])
+@jwt_required()
+def admin_get_level_up_requests():
+    current_user_id = get_jwt_identity()
+    current_user = User.query.get(current_user_id)
+    
+    if not current_user or not current_user.is_admin:
+        return jsonify({'message': '权限不足，需要管理员权限'}), 403
+    
+    status = request.args.get('status', None)
+    
+    query = LevelUpRequest.query
+    if status:
+        query = query.filter_by(status=status)
+    
+    requests = query.order_by(LevelUpRequest.created_at.desc()).all()
+    
+    return jsonify({
+        'requests': [req.to_dict() for req in requests],
+        'total': len(requests)
+    }), 200
+
+@app.route('/api/admin/level-up-requests/<int:request_id>/approve', methods=['POST'])
+@jwt_required()
+def admin_approve_level_up(request_id):
+    current_user_id = get_jwt_identity()
+    current_user = User.query.get(current_user_id)
+    
+    if not current_user or not current_user.is_admin:
+        return jsonify({'message': '权限不足，需要管理员权限'}), 403
+    
+    level_up_request = LevelUpRequest.query.filter_by(
+        id=request_id,
+        status='pending'
+    ).first()
+    
+    if not level_up_request:
+        return jsonify({'message': '申请不存在或已处理'}), 404
+    
+    user = User.query.get(level_up_request.user_id)
+    if not user:
+        return jsonify({'message': '用户不存在'}), 404
+    
+    level_up_request.status = 'approved'
+    level_up_request.admin_id = current_user_id
+    level_up_request.processed_at = datetime.utcnow()
+    
+    user.level += 1
+    user.experience = 0
+    
+    notification = Message(
+        sender_id=current_user_id,
+        receiver_id=user.id,
+        message_type='notification',
+        content=f'恭喜！您的升级申请已通过，当前等级为 {user.level} 级。'
+    )
+    
+    db.session.add(notification)
+    db.session.commit()
+    
+    return jsonify({
+        'message': '升级申请已通过',
+        'request': level_up_request.to_dict(),
+        'user': user.to_dict()
+    }), 200
+
+@app.route('/api/admin/level-up-requests/<int:request_id>/reject', methods=['POST'])
+@jwt_required()
+def admin_reject_level_up(request_id):
+    current_user_id = get_jwt_identity()
+    current_user = User.query.get(current_user_id)
+    
+    if not current_user or not current_user.is_admin:
+        return jsonify({'message': '权限不足，需要管理员权限'}), 403
+    
+    data = request.get_json() or {}
+    reject_reason = data.get('reason', '')
+    exp_deducted = data.get('exp_deducted', 0)
+    
+    if exp_deducted < 0:
+        return jsonify({'message': '扣除的经验值不能为负数'}), 400
+    
+    level_up_request = LevelUpRequest.query.filter_by(
+        id=request_id,
+        status='pending'
+    ).first()
+    
+    if not level_up_request:
+        return jsonify({'message': '申请不存在或已处理'}), 404
+    
+    user = User.query.get(level_up_request.user_id)
+    if not user:
+        return jsonify({'message': '用户不存在'}), 404
+    
+    level_up_request.status = 'rejected'
+    level_up_request.admin_id = current_user_id
+    level_up_request.reject_reason = reject_reason
+    level_up_request.exp_deducted = exp_deducted
+    level_up_request.processed_at = datetime.utcnow()
+    
+    if exp_deducted > 0:
+        user.experience = max(0, user.experience - exp_deducted)
+    
+    notification_content = f'很遗憾，您的升级申请被拒绝了。'
+    if reject_reason:
+        notification_content += f' 原因：{reject_reason}'
+    if exp_deducted > 0:
+        notification_content += f' 已扣除经验值：{exp_deducted}'
+    
+    notification = Message(
+        sender_id=current_user_id,
+        receiver_id=user.id,
+        message_type='notification',
+        content=notification_content
+    )
+    
+    db.session.add(notification)
+    db.session.commit()
+    
+    return jsonify({
+        'message': '升级申请已拒绝',
+        'request': level_up_request.to_dict(),
+        'user': user.to_dict()
+    }), 200
 
 if __name__ == '__main__':
     app.run(debug=True, port=5000)
